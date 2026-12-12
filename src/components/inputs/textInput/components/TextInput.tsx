@@ -1,23 +1,16 @@
 import { ShortTextInput } from './ShortTextInput';
 import { isMobile } from '@/utils/isMobileSignal';
-import { Show, createSignal, createEffect, onMount, Setter } from 'solid-js';
+import { Show, createSignal, createEffect, on, onMount, Setter } from 'solid-js';
 import { SendButton } from '@/components/buttons/SendButton';
 import { FileEvent, UploadsConfig } from '@/components/Bot';
 import { ImageUploadButton } from '@/components/buttons/ImageUploadButton';
 import { RecordAudioButton } from '@/components/buttons/RecordAudioButton';
 import { AttachmentUploadButton } from '@/components/buttons/AttachmentUploadButton';
 import { ChatInputHistory } from '@/utils/chatInputHistory';
-import {
-  audioRecorder,
-  startAudioRecording,
-  stopAudioRecording,
-  cancelAudioRecording,
-  getElaspedTime,
-  isSpeechRecognitionSupported,
-  startSpeechRecognition,
-  stopSpeechRecognition,
-} from '../../../../utils/audioRecording'; // adjust the path as needed
+import { createDictation } from '@/utils/speech';
 import { StopButton } from '@/components/buttons/StopButton';
+import { DictationControls } from './DictationControls';
+import { DictationIndicator } from './DictationIndicator';
 
 type TextInputProps = {
   placeholder?: string;
@@ -46,23 +39,28 @@ type TextInputProps = {
   showAbortButton?: boolean;
   isMessageStopping?: boolean;
   onAbort?: () => void;
+  /** Where the backend is, and which chat's token to use, for dictation. */
+  apiHost?: string;
+  chatflowid?: string;
 };
 
 const defaultBackgroundColor = '#ffffff';
 const defaultTextColor = '#303235';
 const defaultSendSound = 'https://cdn.jsdelivr.net/gh/FlowiseAI/FlowiseChatEmbed@latest/src/assets/send_message.mp3';
+const defaultDictationColor = '#3B81F6';
+
+const joinText = (existing: string, addition: string): string => {
+  const head = existing.trimEnd();
+  const tail = addition.trim();
+  if (!tail) return existing;
+  return head ? `${head} ${tail}` : tail;
+};
 
 export const TextInput = (props: TextInputProps) => {
   const [isSendButtonDisabled, setIsSendButtonDisabled] = createSignal(false);
   const [warningMessage, setWarningMessage] = createSignal('');
   const [inputHistory] = createSignal(new ChatInputHistory(() => props.maxHistorySize || 10));
-  const [isRecording, setIsRecording] = createSignal(false);
-  const [elapsedTime, setElapsedTime] = createSignal('00:00');
-  const [unsupportedBrowser, setUnsupportedBrowser] = createSignal(false);
-
-  // Speech-to-Text
-  const [speechError, setSpeechError] = createSignal('');
-  const [isSpeechRecording, setIsSpeechRecording] = createSignal(false);
+  const [dictationLimitNotice, setDictationLimitNotice] = createSignal('');
 
   let inputRef: HTMLInputElement | HTMLTextAreaElement | undefined;
   let fileUploadRef: HTMLInputElement | HTMLTextAreaElement | undefined;
@@ -95,32 +93,58 @@ export const TextInput = (props: TextInputProps) => {
     }
   };
 
-  // --- Speech-to-Text Handlers ---
-  const handleStartSpeechToText = () => {
-    if (!isSpeechRecognitionSupported()) {
-      setSpeechError('This Feature works only on Chrome.');
-      return;
+  // --- Dictation ---
+  // Settled words are appended to what is already typed; the user reviews the text
+  // and sends it themselves.
+  const appendDictatedText = (text: string) => {
+    const next = joinText(props.inputValue, text);
+    if (props.maxChars && next.length > props.maxChars) {
+      props.onInputChange(next.slice(0, props.maxChars));
+      setDictationLimitNotice(`Your message reached the ${props.maxChars}-character limit.`);
+    } else {
+      props.onInputChange(next);
     }
-    setSpeechError('');
-    setIsSpeechRecording(true);
-    startSpeechRecognition({
-      onResult: (text) => {
-        props.onInputChange(text);
-        setIsSpeechRecording(false);
-      },
-      onStart: () => setIsSpeechRecording(true),
-      onEnd: () => setIsSpeechRecording(false),
-      onError: (err) => {
-        setSpeechError('Speech recognition error: ' + err);
-        setIsSpeechRecording(false);
-      },
-    });
   };
 
-  const handleStopSpeechToText = () => {
-    stopSpeechRecognition();
-    setIsSpeechRecording(false);
+  const dictation = createDictation({
+    apiHost: () => props.apiHost,
+    chatflowid: () => props.chatflowid,
+    onFinal: appendDictatedText,
+  });
+
+  // What the input held before dictating, restored if the user cancels.
+  let textBeforeDictation = '';
+
+  const startDictation = () => {
+    textBeforeDictation = props.inputValue;
+    setDictationLimitNotice('');
+    dictation.start();
+    // The mic button is replaced by ✕/✓; keep focus in the input so Enter and Esc work.
+    inputRef?.focus();
   };
+
+  const cancelDictation = () => {
+    dictation.cancel();
+    props.onInputChange(textBeforeDictation);
+  };
+
+  // When dictation ends, hand the text back for review: focus with the caret at the end.
+  createEffect(
+    on(
+      dictation.isActive,
+      (isActive, wasActive) => {
+        if (!wasActive || isActive || !inputRef) return;
+        inputRef.focus();
+        inputRef.setSelectionRange(inputRef.value.length, inputRef.value.length);
+      },
+      { defer: true },
+    ),
+  );
+
+  // While dictating, the words still being recognised show after the settled text.
+  const displayedText = () => (dictation.isActive() && dictation.partial() ? joinText(props.inputValue, dictation.partial()) : props.inputValue);
+  const dictationColor = () => props.sendButtonColor ?? defaultDictationColor;
+  const dictationMessage = () => dictation.error() ?? dictation.notice() ?? (dictationLimitNotice() || null);
 
   // --- File/Image Upload ---
   const handleImageUploadClick = () => {
@@ -178,6 +202,17 @@ export const TextInput = (props: TextInputProps) => {
   // --- Keyboard/Focus ---
   const handleKeyDown = (e: KeyboardEvent) => {
     // console.log('[DEBUG] handleKeyDown fired, key:', e.key, 'enableInputHistory:', props.enableInputHistory);
+    if (dictation.isActive()) {
+      // Enter only finishes dictating: the user reviews the text before sending.
+      if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        dictation.stop();
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        cancelDictation();
+      }
+      return;
+    }
     if (e.key === 'Enter' && !e.shiftKey) {
       const isIMEComposition = e.isComposing || e.keyCode === 229;
       if (!isIMEComposition) {
@@ -233,11 +268,13 @@ export const TextInput = (props: TextInputProps) => {
           {warningMessage()}
         </div>
       </Show>
-      <Show when={speechError()}>
-        <div class="w-full px-4 pt-4 pb-1 text-red-500 text-sm">{speechError()}</div>
+      <Show when={dictationMessage()}>
+        <div class={`w-full px-4 pt-4 pb-1 text-sm ${dictation.error() ? 'text-red-500' : 'text-gray-500'}`} role="status">
+          {dictationMessage()}
+        </div>
       </Show>
       <div class="w-full flex items-end justify-between">
-        {props.uploadsConfig?.isImageUploadAllowed ? (
+        {props.uploadsConfig?.isImageUploadAllowed && !dictation.isActive() ? (
           <>
             <ImageUploadButton
               buttonColor={props.sendButtonColor}
@@ -262,7 +299,7 @@ export const TextInput = (props: TextInputProps) => {
             />
           </>
         ) : null}
-        {props.uploadsConfig?.isRAGFileUploadAllowed || props.isFullFileUpload ? (
+        {(props.uploadsConfig?.isRAGFileUploadAllowed || props.isFullFileUpload) && !dictation.isActive() ? (
           <>
             <AttachmentUploadButton
               buttonColor={props.sendButtonColor}
@@ -286,48 +323,58 @@ export const TextInput = (props: TextInputProps) => {
         <ShortTextInput
           ref={inputRef as HTMLTextAreaElement}
           onInput={handleInput}
-          value={props.inputValue}
+          value={displayedText()}
           fontSize={props.fontSize}
-          disabled={props.disabled || isSpeechRecording()}
-          placeholder={props.placeholder ?? 'Type your question'}
+          disabled={props.disabled}
+          readOnly={dictation.isActive()}
+          placeholder={dictation.isActive() ? 'Speak now…' : (props.placeholder ?? 'Type your question')}
         />
-        {/* Speech-to-Text Button */}
-        <RecordAudioButton
-          buttonColor={props.sendButtonColor}
-          isDisabled={false}
-          isRecording={isSpeechRecording()}
-          onClick={() => {
-            if (!isSpeechRecording()) {
-              handleStartSpeechToText();
-            } else {
-              handleStopSpeechToText();
-            }
-          }}
-        >
-          {/* {isSpeechRecording() ? `${elapsedTime()}` : ''} */}
-        </RecordAudioButton>
         <Show
-          when={props.showAbortButton}
+          when={!dictation.isActive()}
           fallback={
-            <SendButton
-              sendButtonColor={props.sendButtonColor}
-              type="button"
-              isDisabled={props.disabled || isSendButtonDisabled()}
-              class="m-0 h-[60px] flex items-center justify-center"
-              onClick={submit}
-            >
-              {/* <span style={{ 'font-family': 'Poppins, sans-serif' }}>Send</span> */}
-            </SendButton>
+            <>
+              <DictationIndicator
+                analyser={dictation.analyser()}
+                color={dictationColor()}
+                maxSeconds={dictation.maxSeconds()}
+                status={dictation.status()}
+              />
+              <DictationControls color={dictationColor()} status={dictation.status()} onCancel={cancelDictation} onDone={dictation.stop} />
+            </>
           }
         >
-          <StopButton
-            sendButtonColor={props.sendButtonColor}
-            type="button"
-            isDisabled={props.isMessageStopping}
-            class="m-0 h-14 flex items-center justify-center"
-            onclick={() => props.onAbort?.()}
-            isStopping={props.isMessageStopping}
-          />
+          <Show when={dictation.isSupported}>
+            <RecordAudioButton
+              buttonColor={props.sendButtonColor}
+              isDisabled={props.disabled}
+              title="Dictate"
+              aria-label="Start dictation"
+              onClick={startDictation}
+            />
+          </Show>
+          <Show
+            when={props.showAbortButton}
+            fallback={
+              <SendButton
+                sendButtonColor={props.sendButtonColor}
+                type="button"
+                isDisabled={props.disabled || isSendButtonDisabled()}
+                class="m-0 h-[60px] flex items-center justify-center"
+                onClick={submit}
+              >
+                {/* <span style={{ 'font-family': 'Poppins, sans-serif' }}>Send</span> */}
+              </SendButton>
+            }
+          >
+            <StopButton
+              sendButtonColor={props.sendButtonColor}
+              type="button"
+              isDisabled={props.isMessageStopping}
+              class="m-0 h-14 flex items-center justify-center"
+              onclick={() => props.onAbort?.()}
+              isStopping={props.isMessageStopping}
+            />
+          </Show>
         </Show>
       </div>
     </div>

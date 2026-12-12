@@ -13,6 +13,7 @@ export * from './AttachmentIcon';
 export * from './SparklesIcon';
 export * from './VolumeIcon';
 export * from './SquareStopIcon';
+export * from './StopCircleIcon';
 export * from './ChevronDownIcon';
 export * from './TracesIcon';
 export * from './FileIcon';

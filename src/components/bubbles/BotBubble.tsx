@@ -20,6 +20,7 @@ import { WorkflowTreeView } from '../treeview/WorkflowTreeView';
 import { ThinkingCard } from './ThinkingBubble';
 import { getCompanyConfig, CompanyConfig } from '@/window';
 import { TTSButton } from '../buttons/TTSButton';
+import { ReadAloudButton } from '../buttons/ReadAloudButton';
 import DOMPurify from 'dompurify';
 
 // const receiveAudioUrl = '/assets/receive_message.mp3';
@@ -667,6 +668,15 @@ export const BotBubble = (props: Props) => {
                         props.handleTTSClick?.(messageId, messageText);
                       }
                     }}
+                  />
+                </Show>
+                <Show when={props.message.external_chat_msg_id}>
+                  <ReadAloudButton
+                    messageId={props.message.external_chat_msg_id as string}
+                    apiHost={props.apiHost}
+                    chatflowid={props.chatflowid}
+                    feedbackColor={props.feedbackColor}
+                    class="!p-1 !min-w-[24px] !min-h-[24px]"
                   />
                 </Show>
                 <CopyToClipboardButton

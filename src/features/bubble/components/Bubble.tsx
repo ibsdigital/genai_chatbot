@@ -6,6 +6,7 @@ import { Bot, BotProps } from '../../../components/Bot';
 import Tooltip from './Tooltip';
 import { getBubbleButtonSize } from '@/utils';
 import DOMPurify from 'dompurify';
+import { stopAllSpeech } from '@/utils/speech';
 
 const defaultButtonColor = '#3B81F6';
 const defaultIconColor = '#000000';
@@ -36,6 +37,8 @@ export const Bubble = (props: BubbleProps) => {
 
   const closeBot = () => {
     setIsBotOpened(false);
+    // The chat stays mounted while closed: don't keep reading aloud or listening.
+    stopAllSpeech();
   };
 
   const toggleBot = () => {

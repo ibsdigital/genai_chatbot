@@ -1613,6 +1613,8 @@ export const Bot = (botProps: BotProps & { class?: string }) => {
           ? chatMessage.chatHistory?.map((message: MessageType) => {
               const chatHistory: MessageType = {
                 messageId: message?.messageId,
+                // Read-aloud and feedback look answers up by this id.
+                external_chat_msg_id: message?.external_chat_msg_id,
                 message: message.message,
                 type: message.type,
                 rating: message.rating,
@@ -3029,6 +3031,8 @@ export const Bot = (botProps: BotProps & { class?: string }) => {
                     showAbortButton={loading() && hasAgentFlowExecutedData()}
                     isMessageStopping={isMessageStopping()}
                     onAbort={handleAbort}
+                    apiHost={props.apiHost}
+                    chatflowid={props.chatflowid}
                   />
                 </Show>
               )}
